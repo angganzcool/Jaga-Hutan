@@ -145,15 +145,17 @@ class TestJagaHutan(unittest.TestCase):
         self.assertFalse(is_within_bounding_box(-4.2000, 138.5000, -2.2161, 113.9139, 30.0))
 
     def test_batch_saving_and_frp_filtering(self):
+        from datetime import datetime, timezone
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         batch = [
             {
                 "hotspot_uid": "batch_spot_1", "latitude": -2.25, "longitude": 113.85,
-                "scan_date": "2026-10-19", "scan_time": "0600", "frp": 45.0,
+                "scan_date": today_str, "scan_time": "0600", "frp": 45.0,
                 "location_id": "loc_test", "location_name": "Area Uji", "distance_km": 5.0,
             },
             {
                 "hotspot_uid": "batch_spot_2", "latitude": -2.26, "longitude": 113.86,
-                "scan_date": "2026-10-19", "scan_time": "0605", "frp": 5.0,
+                "scan_date": today_str, "scan_time": "0605", "frp": 5.0,
                 "location_id": "loc_test", "location_name": "Area Uji", "distance_km": 6.0,
             }
         ]
@@ -206,12 +208,14 @@ class TestJagaHutan(unittest.TestCase):
         self.assertIsInstance(aq.json(), list)
 
     def test_national_hotspots_without_posko(self):
+        from datetime import datetime, timezone
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         national_spot = {
             "hotspot_uid": "national_spot_papua",
             "latitude": -4.2000,
             "longitude": 138.5000,
             "brightness": 320.0,
-            "scan_date": "2026-10-19",
+            "scan_date": today_str,
             "scan_time": "0800",
             "satellite": "VIIRS_SNPP",
             "instrument": "VIIRS",
@@ -233,6 +237,52 @@ class TestJagaHutan(unittest.TestCase):
         # Query posko spesifik (tidak boleh memunculkan titik nasional luar posko)
         posko_spots = self.db.get_recent_hotspots(days=7, location_id="loc_test")
         self.assertFalse(any(s["hotspot_uid"] == "national_spot_papua" for s in posko_spots))
+
+    def test_geocode_cache_and_backfill(self):
+        # Test cache save & get
+        self.db.save_cached_geocode(-8.05891, 114.03363, "Desa Sumberwringin, Kec. Sumberwringin, Kab. Bondowoso, Jawa Timur", "Sumberwringin", "Sumberwringin", "Bondowoso", "Jawa Timur")
+        cached = self.db.get_cached_geocode(-8.05891, 114.03363)
+        self.assertIsNotNone(cached)
+        self.assertIn("Bondowoso", cached["detailed_name"])
+
+        # Test backfill for legacy generic row
+        with self.db.get_connection() as conn:
+            conn.execute("""
+            INSERT INTO hotspots (hotspot_uid, latitude, longitude, scan_date, scan_time, location_name)
+            VALUES ('legacy_1', 0.2833, 101.9500, '2026-11-30', '0500', 'Wilayah Teritorial Indonesia')
+            """)
+            conn.commit()
+        updated = self.db.backfill_location_names()
+        self.assertGreaterEqual(updated, 1)
+
+        with self.db.get_connection() as conn:
+            row = conn.execute("SELECT location_name FROM hotspots WHERE hotspot_uid = 'legacy_1'").fetchone()
+            self.assertIn("Pelalawan", row["location_name"])
+
+    def test_prune_old_data(self):
+        from datetime import datetime, timedelta, timezone
+        old_date = (datetime.now(timezone.utc) - timedelta(days=120)).strftime("%Y-%m-%d")
+        new_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self.db.get_connection() as conn:
+            conn.execute("INSERT INTO hotspots (hotspot_uid, latitude, longitude, scan_date, scan_time) VALUES ('old_1', 0.0, 100.0, ?, '0100')", (old_date,))
+            conn.execute("INSERT INTO hotspots (hotspot_uid, latitude, longitude, scan_date, scan_time) VALUES ('new_1', 0.0, 100.0, ?, '0100')", (new_date,))
+            conn.commit()
+        pruned = self.db.prune_old_data(retention_days=90)
+        self.assertGreaterEqual(pruned, 1)
+        with self.db.get_connection() as conn:
+            remaining = [r["hotspot_uid"] for r in conn.execute("SELECT hotspot_uid FROM hotspots").fetchall()]
+            self.assertNotIn("old_1", remaining)
+            self.assertIn("new_1", remaining)
+
+    def test_reverse_geocode_endpoint(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        client = TestClient(app)
+        resp = client.get("/api/reverse-geocode?lat=-8.05891&lon=114.03363")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertIn("detailed_name", data)
+        self.assertTrue(len(data["detailed_name"]) > 5)
 
 if __name__ == "__main__":
     unittest.main()

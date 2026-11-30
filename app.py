@@ -16,12 +16,14 @@ import asyncio
 import threading
 import logging
 import time
+import requests
 
 from config import get_config
 from database import Database
 from firms_service import FirmsService
 from notifier import Notifier
 from main import run_monitoring_cycle
+from geo_resolver import resolve_hotspot_location
 
 app = FastAPI(title="Jaga Hutan API", version="1.0.0")
 
@@ -73,6 +75,17 @@ class SimpleTTLCache:
             self._cache.clear()
 
 api_cache = SimpleTTLCache(ttl_seconds=30)
+
+# Backfill nama wilayah historis di background saat startup agar query super cepat
+def _startup_backfill():
+    try:
+        updated = db.backfill_location_names()
+        if updated > 0:
+            logger.info("Backfill location_name selesai untuk %d titik historis", updated)
+    except Exception:
+        logger.exception("Gagal menjalankan backfill location_name")
+
+threading.Thread(target=_startup_backfill, daemon=True).start()
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_dashboard(request: Request):
@@ -126,6 +139,94 @@ async def get_air_quality():
     data = await asyncio.to_thread(fetch_indonesia_air_quality)
     api_cache.set(cache_key, data)
     return data
+
+
+def _fetch_nominatim_reverse(lat: float, lon: float) -> dict:
+    """Resolve micro-location (Desa, Kecamatan, Kabupaten, Provinsi) via OSM Nominatim."""
+    cached = db.get_cached_geocode(lat, lon)
+    if cached:
+        return {**cached, "cached": True}
+
+    fallback = resolve_hotspot_location(lat, lon)
+    try:
+        resp = requests.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={
+                "lat": f"{lat:.6f}",
+                "lon": f"{lon:.6f}",
+                "format": "json",
+                "zoom": 16,
+                "addressdetails": 1,
+                "accept-language": "id",
+            },
+            headers={"User-Agent": "JagaHutan/1.0 (https://jagahutan.humblee.shop)"},
+            timeout=4,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            addr = data.get("address", {})
+            village = (
+                addr.get("village")
+                or addr.get("hamlet")
+                or addr.get("suburb")
+                or addr.get("neighbourhood")
+                or addr.get("quarter")
+                or ""
+            )
+            subdistrict = (
+                addr.get("municipality")
+                or addr.get("city_district")
+                or addr.get("subdistrict")
+                or addr.get("town")
+                or ""
+            )
+            regency = (
+                addr.get("county")
+                or addr.get("city")
+                or addr.get("regency")
+                or ""
+            )
+            province = addr.get("state") or addr.get("region") or ""
+
+            parts = []
+            if village:
+                parts.append(f"Desa/Kel. {village}" if not village.lower().startswith(("desa", "kel")) else village)
+            if subdistrict:
+                parts.append(f"Kec. {subdistrict}" if not subdistrict.lower().startswith("kec") else subdistrict)
+            if regency:
+                parts.append(regency)
+            if province:
+                parts.append(province)
+
+            detailed_name = ", ".join(parts) if parts else fallback
+            db.save_cached_geocode(lat, lon, detailed_name, village, subdistrict, regency, province)
+            return {
+                "detailed_name": detailed_name,
+                "village": village,
+                "subdistrict": subdistrict,
+                "regency": regency,
+                "province": province,
+                "cached": False,
+            }
+    except Exception as e:
+        logger.debug("Reverse geocode fallback triggered: %s", e)
+
+    return {
+        "detailed_name": fallback,
+        "village": "",
+        "subdistrict": "",
+        "regency": "",
+        "province": "",
+        "cached": False,
+    }
+
+
+@app.get("/api/reverse-geocode")
+async def reverse_geocode(
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+):
+    return await asyncio.to_thread(_fetch_nominatim_reverse, lat, lon)
 
 @app.get("/api/stats")
 async def get_stats():

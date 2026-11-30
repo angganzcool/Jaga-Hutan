@@ -52,6 +52,9 @@ class FirmsService:
                 "SIMULATION_MODE=true hanya untuk data simulasi."
             )
 
+        if self.country.upper() == "IDN":
+            return self.fetch_area_hotspots(*self.INDONESIA_BBOX)
+
         url = f"{self.BASE_URL}/country/csv/{self.map_key}/{self.source}/{self.country}/{self.day_range}"
         print(f"[FIRMS API] Requesting data dari: {url.replace(self.map_key, '***MAP_KEY***')}")
 

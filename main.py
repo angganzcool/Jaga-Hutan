@@ -150,6 +150,10 @@ def _run_monitoring_cycle(cfg, db, firms, notifier, force_simulation: bool = Fal
                         print(f"   [WHATSAPP] ❌ Gagal kirim: {res_msg}")
                     time.sleep(0.5)
 
+    pruned = db.prune_old_data(retention_days=90)
+    if pruned > 0:
+        print(f"🧹 Housekeeping: {pruned} titik api lama (>90 hari) dibersihkan dari database.")
+
     print(f"🏁 Siklus selesai: {total_matches} titik masuk radius, {total_alerts_dispatched} notifikasi dikirim.")
 
 def run_monitoring_cycle(cfg, db, firms, notifier, force_simulation: bool = False):

@@ -80,6 +80,19 @@ class Database:
             );
             """)
             cursor.execute("""
+            CREATE TABLE IF NOT EXISTS geocode_cache (
+                lat_key REAL NOT NULL,
+                lon_key REAL NOT NULL,
+                detailed_name TEXT NOT NULL,
+                village TEXT,
+                subdistrict TEXT,
+                regency TEXT,
+                province TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (lat_key, lon_key)
+            );
+            """)
+            cursor.execute("""
             INSERT OR IGNORE INTO hotspot_locations (hotspot_uid, location_id, location_name, distance_km)
             SELECT hotspot_uid, location_id, location_name, distance_km
             FROM hotspots WHERE location_id IS NOT NULL AND location_id != ''
@@ -89,6 +102,7 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspots_uid ON hotspots(hotspot_uid);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspots_loc ON hotspots(location_id);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspots_date ON hotspots(scan_date);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspots_date_frp ON hotspots(scan_date, frp);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspots_date_time ON hotspots(scan_date DESC, scan_time DESC);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspots_frp ON hotspots(frp);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_hotspot_locations_loc ON hotspot_locations(location_id);")
@@ -367,3 +381,84 @@ class Database:
                 "today_hotspots": today_hotspots,
                 "total_alerts_sent": total_alerts_sent
             }
+
+    def get_cached_geocode(self, lat: float, lon: float) -> Optional[Dict[str, Any]]:
+        """Ambil cache reverse-geocode dari SQLite (presisi ~11m)."""
+        lat_key = round(float(lat), 4)
+        lon_key = round(float(lon), 4)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT detailed_name, village, subdistrict, regency, province
+            FROM geocode_cache
+            WHERE lat_key = ? AND lon_key = ?
+            """, (lat_key, lon_key))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def save_cached_geocode(
+        self,
+        lat: float,
+        lon: float,
+        detailed_name: str,
+        village: str = "",
+        subdistrict: str = "",
+        regency: str = "",
+        province: str = "",
+    ) -> None:
+        """Simpan hasil reverse-geocode ke SQLite cache."""
+        lat_key = round(float(lat), 4)
+        lon_key = round(float(lon), 4)
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            INSERT OR REPLACE INTO geocode_cache (
+                lat_key, lon_key, detailed_name, village, subdistrict, regency, province
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (lat_key, lon_key, detailed_name, village, subdistrict, regency, province))
+            conn.commit()
+
+    def backfill_location_names(self) -> int:
+        """
+        Isi permanen kolom location_name untuk baris hotspot historis yang masih kosong
+        atau bertuliskan 'Wilayah Teritorial Indonesia' agar query API super cepat.
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT id, latitude, longitude
+            FROM hotspots
+            WHERE location_name IS NULL
+               OR location_name = ''
+               OR location_name = 'Wilayah Teritorial Indonesia'
+            """)
+            rows = cursor.fetchall()
+            if not rows:
+                return 0
+
+            updates = [
+                (resolve_hotspot_location(r["latitude"], r["longitude"]), r["id"])
+                for r in rows
+            ]
+            cursor.executemany(
+                "UPDATE hotspots SET location_name = ? WHERE id = ?",
+                updates
+            )
+            conn.commit()
+            return len(updates)
+
+    def prune_old_data(self, retention_days: int = 90) -> int:
+        """
+        Bersihkan data hotspot dan log alert yang lebih tua dari retention_days
+        serta jalankan PRAGMA optimize agar ukuran SQLite tetap ramping.
+        """
+        cutoff_date = (datetime.now(timezone.utc) - timedelta(days=retention_days)).strftime("%Y-%m-%d")
+        cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM hotspots WHERE scan_date < ?", (cutoff_date,))
+            deleted_hotspots = cursor.rowcount
+            cursor.execute("DELETE FROM alert_logs WHERE sent_at < ?", (cutoff_ts,))
+            cursor.execute("PRAGMA optimize")
+            conn.commit()
+            return deleted_hotspots
