@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="docs/images/jaga-hutan-hero.jpg" alt="Jaga Hutan — Open-Source Wildfire Early Warning untuk Indonesia" width="100%" />
+<img src="docs/images/jaga-hutan-hero.jpg" alt="Jaga Hutan — Sistem Peringatan Dini Karhutla Indonesia" width="100%" />
 
-### Sistem peringatan dini karhutla berbasis NASA FIRMS, peta interaktif, dan notifikasi otomatis
+# 🌲 Jaga Hutan — Sistem Peringatan Dini Karhutla Indonesia
+
+### Pemantauan Hotspot Karhutla Berbasis Satelit NASA FIRMS, Peta GIS Interaktif & Notifikasi Otomatis
 
 [🌐 **LIVE DASHBOARD**](https://jagahutan.humblee.shop) · [🎯 **TARGET DONASI Rp75 JUTA**](TRANSPARENCY.md) · [📦 **RELEASE v1.0.0**](https://github.com/angganzcool/Jaga-Hutan/releases/tag/v1.0.0)
 
